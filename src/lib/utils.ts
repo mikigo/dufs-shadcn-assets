@@ -1,59 +1,40 @@
 import { type ClassValue, clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
+import { newUrl, toRequestUrl } from "@/api/dufs"
 import type { FileEntry } from "@/types/dufs"
+
+export { newUrl }
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
 export function formatFileSize(size: number | null | undefined): [number, string] {
-  if (size == null) return [0, "B"]
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-  if (size === 0) return [0, "B"]
-  const i = Math.floor(Math.log(size) / Math.log(1024))
-  const raw = size / Math.pow(1024, i)
-  const value = i > 0 && raw < 999.95 ? Math.round(raw * 10) / 10 : Math.round(raw)
-  return [value, sizes[i]]
+  if (size == null || size === 0) return [0, "B"]
+  const sizes = ["B", "KB", "MB", "GB", "TB", "PB"]
+  const index = Math.min(Math.floor(Math.log(size) / Math.log(1024)), sizes.length - 1)
+  const raw = size / 1024 ** index
+  const value = index > 0 && raw < 999.95 ? Math.round(raw * 10) / 10 : Math.round(raw)
+  return [value, sizes[index]]
 }
 
 export function formatDirSize(size: number): string {
   const unit = size === 1 ? "item" : "items"
-  const num = size >= 1000 ? `>999` : `${size}`
-  return `${num} ${unit}`
+  return `${size >= 1000 ? ">999" : size} ${unit}`
 }
 
 export function formatMtime(mtime: number): string {
   if (!mtime) return ""
   const date = new Date(mtime)
-  const pad = (v: number) => String(v).padStart(2, "0")
+  const pad = (value: number) => String(value).padStart(2, "0")
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-export function formatDuration(seconds: number): string {
-  seconds = Math.ceil(seconds)
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds - h * 3600) / 60)
-  const s = seconds - h * 3600 - m * 60
-  const pad = (v: number) => String(v).padStart(2, "0")
-  return `${pad(h)}:${pad(m)}:${pad(s)}`
-}
-
-export function formatPercent(percent: number): string {
-  return percent > 10 ? percent.toFixed(1) + "%" : percent.toFixed(2) + "%"
-}
-
-export function newUrl(base: string, name: string): string {
-  let url = base
-  if (!url.endsWith("/")) url += "/"
-  url += name.split("/").map(encodeURIComponent).join("/")
-  return url
-}
-
-/** 根据当前目录和文件/目录项，生成可直接在浏览器打开的绝对链接 */
+/** 当前目录 + 文件名 → 可直接打开的绝对链接 */
 export function fileLinkUrl(currentPath: string, item: { name: string; path_type: string }): string {
   const path = newUrl(currentPath, item.name)
   const fullPath = item.path_type.endsWith("Dir") ? path + "/" : path
-  return new URL(fullPath, window.location.origin).toString()
+  return new URL(toRequestUrl(fullPath), window.location.origin).toString()
 }
 
 /** 复制文本到剪贴板，兼容非安全上下文（HTTP）环境 */
@@ -63,7 +44,6 @@ export async function copyText(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text)
       return true
     }
-    // HTTP 等非安全上下文下 navigator.clipboard 不可用，回退到 execCommand
     const textarea = document.createElement("textarea")
     textarea.value = text
     textarea.style.position = "fixed"
@@ -79,41 +59,66 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** 可在线编辑的纯文本文件扩展名 */
-const EDITABLE_EXTS = new Set([
-  "md", "mdx", "txt", "log",
-  "py", "pyw",
-  "js", "jsx", "mjs", "cjs",
-  "ts", "tsx",
-  "css", "scss", "less",
-  "html", "htm", "xml", "svg",
-  "json", "yaml", "yml", "toml",
-  "ini", "cfg", "conf", "env",
-  "sh", "bash", "zsh", "bat", "cmd", "ps1",
-  "go", "rs", "java", "c", "cpp", "h", "hpp",
-  "php", "rb", "swift", "kt", "scala", "dart", "lua", "r",
-  "sql", "vue", "svelte",
-  "gitignore", "dockerfile", "makefile", "editorconfig",
+/** 可直接作为文本打开/编辑的扩展名与文件名 */
+const TEXT_EXTENSIONS = new Set([
+  "md", "mdx", "markdown", "txt", "log",
+  "py", "pyw", "js", "jsx", "mjs", "cjs", "ts", "tsx",
+  "css", "scss", "less", "sass", "html", "htm", "xml", "svg", "vue", "svelte", "astro",
+  "json", "jsonc", "json5", "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "properties",
+  "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1",
+  "go", "rs", "java", "kt", "kts", "scala", "swift", "dart", "lua", "r", "pl", "rb",
+  "php", "sql", "graphql", "proto", "hbs", "mustache", "ejs", "jinja", "twig",
+  "c", "h", "cc", "cpp", "cxx", "hpp", "hxx", "cs", "fs", "m", "mm", "asm", "s",
+  "gradle", "cmake", "diff", "patch", "csv", "tsv",
 ])
 
-export function isEditable(filename: string): boolean {
-  const ext = filename.includes(".") ? filename.split(".").pop()?.toLowerCase() || "" : filename.toLowerCase()
-  return EDITABLE_EXTS.has(ext)
+const TEXT_FILENAMES = new Set([
+  "dockerfile", "makefile", "cmakelists.txt", ".gitignore", ".gitattributes", ".editorconfig",
+  ".npmrc", ".nvmrc", ".prettierrc", ".eslintrc", ".babelrc", "license", "changelog",
+])
+
+/** 取文件扩展名（小写）；无扩展名时返回整个文件名 */
+export function fileExtension(fileName: string): string {
+  const lower = fileName.toLowerCase()
+  const dot = lower.lastIndexOf(".")
+  return dot >= 0 ? lower.slice(dot + 1) : lower
+}
+
+/** 是否按纯文本处理（预览/高亮/编辑的入口判断） */
+export function isTextLike(fileName: string): boolean {
+  const lower = fileName.toLowerCase()
+  if (TEXT_FILENAMES.has(lower)) return true
+  return TEXT_EXTENSIONS.has(fileExtension(lower))
+}
+
+/** 是否允许在线编辑 */
+export function isEditable(fileName: string): boolean {
+  return isTextLike(fileName)
+}
+
+/** 目录项 → 文件树节点（过滤系统配置目录，目录优先、名称排序） */
+const SYSTEM_DIRS = new Set([".dufs_shadcn_assets"])
+
+/** 过滤掉主题自身的配置目录（含搜索结果中以路径形式出现的条目） */
+export function visiblePaths<T extends { name: string }>(paths: T[]): T[] {
+  return paths.filter(path =>
+    !path.name.split("/").filter(Boolean).some(segment => SYSTEM_DIRS.has(segment)),
+  )
 }
 
 export function pathsToEntries(paths: { name: string; path_type: string }[], basePath: string): FileEntry[] {
-  const SYSTEM_DIRS = new Set([".dufs_shadcn_assets"])
-  return paths
-    .filter(p => !SYSTEM_DIRS.has(p.name))
+  const base = basePath.replace(/\/$/, "")
+  return visiblePaths(paths)
+    .map(path => ({ path, segments: path.name.split("/").filter(Boolean) }))
     .sort((a, b) => {
-      const aIsDir = a.path_type.endsWith("Dir") ? 1 : 0
-      const bIsDir = b.path_type.endsWith("Dir") ? 1 : 0
+      const aIsDir = a.path.path_type.endsWith("Dir") ? 1 : 0
+      const bIsDir = b.path.path_type.endsWith("Dir") ? 1 : 0
       if (aIsDir !== bIsDir) return bIsDir - aIsDir
-      return a.name.localeCompare(b.name)
+      return a.path.name.localeCompare(b.path.name)
     })
-    .map(p => ({
-      name: p.name,
-      path: basePath.replace(/\/$/, "") + "/" + encodeURIComponent(p.name),
-      isDir: p.path_type.endsWith("Dir"),
+    .map(({ path, segments }) => ({
+      name: path.name,
+      path: base + "/" + segments.map(encodeURIComponent).join("/"),
+      isDir: path.path_type.endsWith("Dir"),
     }))
 }

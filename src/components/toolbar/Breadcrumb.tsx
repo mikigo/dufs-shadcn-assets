@@ -8,19 +8,24 @@ import {
   BreadcrumbPage,
 } from "@/components/ui/breadcrumb"
 import { Home } from "lucide-react"
-import { fetchIndexData, pushHistory } from "@/api/dufs"
+import { fetchIndexData, pushHistory, toRequestUrl } from "@/api/dufs"
+
+interface Segment {
+  name: string
+  path: string
+}
 
 export function Breadcrumb() {
   const { state, dispatch } = useAppState()
 
-  // Split path, filter empty segments. Always prepend root "" so Home button appears at all depths.
-  const rawSegments = state.currentPath.split("/").filter(p => p !== "")
-  // decodeURIComponent: currentPath is URL-encoded (e.g. %E7%AA%97 → 窗)
-  const segments = rawSegments.map(s => {
-    try { return decodeURIComponent(s) } catch { return s }
-  })
-  const parts = state.currentPath === "/" ? [""] : ["", ...segments]
-  const prefix = (state.currentData?.uri_prefix ?? "").replace(/\/+$/, "")
+  const segments: Segment[] = []
+  let accumulated = ""
+  for (const raw of state.currentPath.split("/").filter(Boolean)) {
+    accumulated += "/" + raw
+    let name = raw
+    try { name = decodeURIComponent(raw) } catch {}
+    segments.push({ name, path: accumulated })
+  }
 
   const handleClick = async (path: string) => {
     const dirPath = path.endsWith("/") || path === "/" ? path : path + "/"
@@ -28,39 +33,39 @@ export function Breadcrumb() {
       const data = await fetchIndexData(dirPath)
       pushHistory(dirPath)
       dispatch({ type: "SET_CURRENT", path: dirPath, data })
-    } catch (err) {
-      console.error("Breadcrumb navigation failed:", err)
+    } catch (error) {
+      console.error("Breadcrumb navigation failed:", error)
     }
   }
-
-  let accumulatedPath = prefix
 
   return (
     <ShadBreadcrumb>
       <BreadcrumbList>
-        {parts.map((name, i) => {
-          if (i > 0) accumulatedPath += "/" + encodeURIComponent(name)
-          const isLast = i === parts.length - 1
-          const isHome = i === 0
-          const targetPath = isHome ? (prefix || "/") : accumulatedPath
-          // 主页图标始终可点击
-          const showAsLink = isHome || !isLast
+        <BreadcrumbItem>
+          <BreadcrumbLink
+            href={toRequestUrl("/")}
+            onClick={event => { event.preventDefault(); handleClick("/") }}
+            className="inline-flex items-center"
+          >
+            <Home className="size-4" />
+          </BreadcrumbLink>
+        </BreadcrumbItem>
+        {segments.map((segment, index) => {
+          const isLast = index === segments.length - 1
           return (
-            <div key={i} className="flex items-center gap-1">
-              {i > 0 && <BreadcrumbSeparator />}
+            <div key={segment.path} className="flex items-center gap-1">
+              <BreadcrumbSeparator />
               <BreadcrumbItem>
-                {showAsLink ? (
-                  <BreadcrumbLink
-                    href={targetPath}
-                    onClick={(e) => {
-                      e.preventDefault()
-                      handleClick(targetPath)
-                    }}
-                  >
-                    {isHome ? <Home data-icon className="size-4" /> : name}
-                  </BreadcrumbLink>
+                {isLast ? (
+                  <BreadcrumbPage className="max-w-64 truncate">{segment.name}</BreadcrumbPage>
                 ) : (
-                  <BreadcrumbPage>{name}</BreadcrumbPage>
+                  <BreadcrumbLink
+                    href={toRequestUrl(segment.path + "/")}
+                    onClick={event => { event.preventDefault(); handleClick(segment.path) }}
+                    className="max-w-48 truncate"
+                  >
+                    {segment.name}
+                  </BreadcrumbLink>
                 )}
               </BreadcrumbItem>
             </div>

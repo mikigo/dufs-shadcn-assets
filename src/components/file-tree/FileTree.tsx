@@ -11,12 +11,10 @@ interface FlatNode extends TreeStateNode {
 
 function flattenTree(nodes: TreeStateNode[]): FlatNode[] {
   const result: FlatNode[] = []
-  function walk(nodes: TreeStateNode[], depth: number) {
-    for (const node of nodes) {
+  const walk = (list: TreeStateNode[], depth: number) => {
+    for (const node of list) {
       result.push({ ...node, depth })
-      if (node.children && !node.stale) {
-        walk(node.children, depth + 1)
-      }
+      if (node.children && !node.stale) walk(node.children, depth + 1)
     }
   }
   walk(nodes, 0)
@@ -33,7 +31,7 @@ export function FileTree() {
     count: flatNodes.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 32,
-    getItemKey: (index) => flatNodes[index].element.path,
+    getItemKey: index => flatNodes[index].element.path,
   })
 
   return (
@@ -43,17 +41,18 @@ export function FileTree() {
           Explorer
         </span>
         <button
+          type="button"
           onClick={handleCollapseAll}
           title="Collapse Folders in Explorer"
           aria-label="Collapse Folders in Explorer"
-          className="text-muted-foreground hover:text-foreground hover:bg-gray-100 dark:hover:bg-white/10 rounded p-1 transition-colors"
+          className="text-muted-foreground hover:text-foreground hover:bg-sidebar-accent rounded p-1 transition-colors"
         >
           <FoldVertical className="size-4" />
         </button>
       </div>
       <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
-        <div className="px-2 pt-1 pb-3 relative" style={{ height: virtualizer.getTotalSize() + 16 }}>
-          {virtualizer.getVirtualItems().map((virtualItem) => {
+        <div role="tree" className="px-2 pt-1 pb-3 relative" style={{ height: virtualizer.getTotalSize() + 16 }}>
+          {virtualizer.getVirtualItems().map(virtualItem => {
             const node = flatNodes[virtualItem.index]
             return (
               <div

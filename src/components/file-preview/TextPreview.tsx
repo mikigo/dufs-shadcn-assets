@@ -1,69 +1,74 @@
-import { useEffect, useState, useMemo } from "react"
-import { fetchFileContent } from "@/api/dufs"
-import { ScrollArea } from "@/components/ui/scroll-area"
-import hljs from "highlight.js"
-import { injectHljsTheme } from "@glitchoff/markify"
+import { useEffect, useMemo, useState } from "react"
+import { fetchTextFile, type TextEncoding } from "@/api/dufs"
+import { hljs, extToLanguage } from "@/lib/highlight"
+import { useTheme } from "@/hooks/useTheme"
 
-// 扩展名 → hljs 语言名映射
-const extToLang: Record<string, string> = {
-  js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
-  ts: "typescript", tsx: "typescript",
-  py: "python", pyw: "python",
-  sh: "bash", bash: "bash", zsh: "bash", bat: "dos", cmd: "dos",
-  css: "css", scss: "scss", less: "less",
-  html: "xml", htm: "xml", xml: "xml", svg: "xml",
-  json: "json", yaml: "yaml", yml: "yaml",
-  ini: "ini", cfg: "ini", conf: "ini", env: "ini",
-  sql: "sql",
-  go: "go", rs: "rust", java: "java", kt: "kotlin", scala: "scala",
-  c: "c", h: "c", cpp: "cpp", hpp: "cpp", cc: "cpp", cxx: "cpp",
-  php: "php", rb: "ruby", swift: "swift", dart: "dart",
-  md: "markdown", mdx: "markdown",
-  toml: "ini",
-  dockerfile: "dockerfile", makefile: "makefile",
-  lua: "lua", r: "r", elm: "elm", erl: "erlang", ex: "elixir",
-}
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024
 
 interface Props {
   filePath: string
 }
 
 export function TextPreview({ filePath }: Props) {
+  const { dark } = useTheme()
   const [content, setContent] = useState<string | null>(null)
+  const [encoding, setEncoding] = useState<TextEncoding>("utf-8")
   const [error, setError] = useState<string | null>(null)
+  const [truncated, setTruncated] = useState(false)
 
   useEffect(() => {
+    let cancelled = false
+    // 切换文件时先清空，避免显示上一个文件的内容
+    // eslint-disable-next-line react/set-state-in-effect
     setContent(null)
     setError(null)
-    fetchFileContent(filePath)
-      .then(setContent)
-      .catch(err => setError(err.message))
+    setTruncated(false)
+
+    fetchTextFile(filePath)
+      .then(result => {
+        if (cancelled) return
+        let text = result.text
+        if (text.length > MAX_PREVIEW_BYTES) {
+          text = text.slice(0, MAX_PREVIEW_BYTES)
+          setTruncated(true)
+        }
+        setEncoding(result.encoding)
+        setContent(text)
+      })
+      .catch((err: Error) => { if (!cancelled) setError(err.message) })
+
+    return () => { cancelled = true }
   }, [filePath])
 
-  useEffect(() => {
-    const isDark = document.documentElement.classList.contains("dark")
-    injectHljsTheme(isDark ? "dark" : "light")
-  }, [])
-
   const highlighted = useMemo(() => {
-    if (!content) return null
-    const ext = filePath.split(".").pop()?.toLowerCase() || ""
-    const lang = extToLang[ext]
-    if (lang) {
-      const result = hljs.highlight(content, { language: lang })
-      if (result.value) return result.value
+    if (content === null) return ""
+    const language = extToLanguage(filePath)
+    if (language && hljs.getLanguage(language)) {
+      try {
+        return hljs.highlight(content, { language, ignoreIllegals: true }).value
+      } catch {}
     }
-    return content.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    return escapeHtml(content)
   }, [content, filePath])
 
   if (error) return <div className="p-4 text-sm text-destructive">Failed to load: {error}</div>
   if (content === null) return <div className="p-4 text-sm text-muted-foreground">Loading...</div>
 
   return (
-    <ScrollArea className="h-full">
-      <pre className="p-4 text-[13px] font-mono leading-relaxed bg-muted rounded-lg border border-border">
-        <code dangerouslySetInnerHTML={{ __html: highlighted || "" }} className="!bg-transparent block" />
+    <div className={`h-full overflow-auto ${dark ? "hljs-dark" : "hljs-light"}`}>
+      <pre className="m-0 p-4 text-[13px] font-mono leading-relaxed bg-transparent">
+        <code dangerouslySetInnerHTML={{ __html: highlighted }} />
       </pre>
-    </ScrollArea>
+      {(truncated || encoding !== "utf-8") && (
+        <div className="px-4 pb-4 text-xs text-muted-foreground">
+          {truncated && "Preview truncated to 2 MB. "}
+          {encoding !== "utf-8" && `Detected ${encoding.toUpperCase()} encoding.`}
+        </div>
+      )}
+    </div>
   )
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 }

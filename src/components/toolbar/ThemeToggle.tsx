@@ -1,26 +1,12 @@
 import { Moon, Sun } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { useEffect, useState } from "react"
-
-const THEME_KEY = "dufs-theme"
-
-function getInitialTheme(): boolean {
-  if (typeof window === "undefined") return false
-  const stored = localStorage.getItem(THEME_KEY)
-  if (stored !== null) return stored === "dark"
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
-}
+import { useTheme } from "@/hooks/useTheme"
 
 export function ThemeToggle() {
-  const [dark, setDark] = useState(getInitialTheme)
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark)
-    localStorage.setItem(THEME_KEY, dark ? "dark" : "light")
-  }, [dark])
-
+  const { dark, toggle } = useTheme()
+  // 首屏 index.html 已按存储/系统偏好设置 class，useTheme 直接读取，不会闪烁
   return (
-    <Button variant="ghost" size="icon" onClick={() => setDark(!dark)}>
+    <Button variant="ghost" size="icon" onClick={toggle} title={dark ? "Switch to light" : "Switch to dark"}>
       {dark ? <Sun data-icon /> : <Moon data-icon />}
     </Button>
   )

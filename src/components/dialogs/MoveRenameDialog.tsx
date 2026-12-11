@@ -1,69 +1,69 @@
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
-import { movePath, newUrl } from "@/api/dufs"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import type { PathItem } from "@/types/dufs"
 
 interface Props {
   open: boolean
   item: PathItem | null
-  currentPath: string
-  onDone: (destDir: string) => void
+  onConfirm: (newPath: string, overwrite: boolean) => Promise<void>
   onCancel: () => void
 }
 
-export function MoveRenameDialog({ open, item, currentPath, onDone, onCancel }: Props) {
-  const [newPath, setNewPath] = useState("")
+export function MoveRenameDialog({ open, item, onConfirm, onCancel }: Props) {
+  const [value, setValue] = useState(item?.name ?? "")
   const [error, setError] = useState<string | null>(null)
-
-  const handleOpenChange = (o: boolean) => {
-    if (o && item) setNewPath(item.name)
-    else onCancel()
-  }
+  const [overwrite, setOverwrite] = useState(false)
+  const [busy, setBusy] = useState(false)
 
   const handleSubmit = async () => {
-    if (!item || !newPath) return
+    if (!item) return
+    const trimmed = value.trim()
+    if (!trimmed) {
+      setError("Please enter a new path")
+      return
+    }
+    setBusy(true)
+    setError(null)
     try {
-      const fromUrl = newUrl(currentPath, item.name)
-      // 以 "/" 开头视为绝对路径，否则相对于当前目录
-      const toUrl = newPath.startsWith("/")
-        ? newPath.split("/").map(encodeURIComponent).join("/")
-        : newUrl(currentPath, newPath)
-      await movePath(fromUrl, toUrl)
-      const destDir = toUrl.substring(0, toUrl.lastIndexOf("/") + 1) || "/"
-      onDone(destDir)
-    } catch (err: any) {
-      setError(err.message)
+      await onConfirm(trimmed, overwrite)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Move failed")
+    } finally {
+      setBusy(false)
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open} onOpenChange={next => { if (!next) onCancel() }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Move / Rename</DialogTitle>
           <DialogDescription>
-            Enter the new path for &quot;{item?.name}&quot;
+            Enter the new path for &quot;{item?.name}&quot;. A path starting with &quot;/&quot; is absolute.
           </DialogDescription>
         </DialogHeader>
         <Input
-          value={newPath}
-          onChange={(e) => { setNewPath(e.target.value); setError(null) }}
+          value={value}
+          autoFocus
+          onChange={event => { setValue(event.target.value); setError(null) }}
           placeholder="new/path/name or /absolute/path/name"
-          onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
+          onKeyDown={event => { if (event.key === "Enter") handleSubmit() }}
         />
+        <label className="flex items-center gap-2 text-sm text-muted-foreground select-none">
+          <input
+            type="checkbox"
+            className="size-4 accent-primary"
+            checked={overwrite}
+            onChange={event => setOverwrite(event.target.checked)}
+          />
+          Overwrite if the target exists
+        </label>
         {error && <p className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={onCancel}>Cancel</Button>
-          <Button onClick={handleSubmit}>Move</Button>
+          <Button variant="outline" onClick={onCancel} disabled={busy}>Cancel</Button>
+          <Button onClick={handleSubmit} disabled={busy}>Move</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

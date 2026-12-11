@@ -13,28 +13,29 @@ function loadWidth(key: string, fallback: number): number {
   try {
     const saved = localStorage.getItem(key)
     if (saved != null) {
-      const val = Number(saved)
-      if (!isNaN(val) && val > 0) return val
+      const value = Number(saved)
+      if (!Number.isNaN(value) && value > 0) return value
     }
   } catch {}
   return fallback
 }
 
 export function ResizablePanel({ defaultWidth, minWidth, maxWidth, collapsed, storageKey, children }: Props) {
-  const initialWidth = storageKey ? loadWidth(storageKey, defaultWidth) : defaultWidth
-  const [width, setWidth] = useState(initialWidth)
+  const [width, setWidth] = useState(() => (storageKey ? loadWidth(storageKey, defaultWidth) : defaultWidth))
   const [isDragging, setIsDragging] = useState(false)
   const widthRef = useRef(width)
   const isResizing = useRef(false)
   const startX = useRef(0)
   const startWidth = useRef(0)
 
-  widthRef.current = width
+  useEffect(() => {
+    widthRef.current = width
+  }, [width])
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
+    const onMove = (event: MouseEvent) => {
       if (!isResizing.current) return
-      setWidth(Math.max(minWidth, Math.min(maxWidth, startWidth.current + (e.clientX - startX.current))))
+      setWidth(Math.max(minWidth, Math.min(maxWidth, startWidth.current + (event.clientX - startX.current))))
     }
     const onUp = () => {
       if (!isResizing.current) return
@@ -42,7 +43,6 @@ export function ResizablePanel({ defaultWidth, minWidth, maxWidth, collapsed, st
       setIsDragging(false)
       document.body.style.cursor = ""
       document.body.style.userSelect = ""
-      // 持久化宽度
       if (storageKey) {
         try { localStorage.setItem(storageKey, String(widthRef.current)) } catch {}
       }
@@ -55,14 +55,30 @@ export function ResizablePanel({ defaultWidth, minWidth, maxWidth, collapsed, st
     }
   }, [minWidth, maxWidth, storageKey])
 
-  const handleMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault()
+  const handleMouseDown = (event: React.MouseEvent) => {
+    event.preventDefault()
     isResizing.current = true
     setIsDragging(true)
-    startX.current = e.clientX
+    startX.current = event.clientX
     startWidth.current = widthRef.current
     document.body.style.cursor = "col-resize"
     document.body.style.userSelect = "none"
+  }
+
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    const step = event.shiftKey ? 50 : 10
+    if (event.key === "ArrowLeft") {
+      event.preventDefault()
+      const next = Math.max(minWidth, widthRef.current - step)
+      setWidth(next)
+      if (storageKey) localStorage.setItem(storageKey, String(next))
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault()
+      const next = Math.min(maxWidth, widthRef.current + step)
+      setWidth(next)
+      if (storageKey) localStorage.setItem(storageKey, String(next))
+    }
   }
 
   const handleDoubleClick = useCallback(() => {
@@ -72,74 +88,53 @@ export function ResizablePanel({ defaultWidth, minWidth, maxWidth, collapsed, st
     }
   }, [defaultWidth, storageKey])
 
-  const isActive = isDragging
-
   return (
     <>
       <div
         className="overflow-x-hidden flex-shrink-0"
         style={{
           width: collapsed ? 0 : width,
-          transition: isResizing.current ? "none" : "width 0.2s ease-in-out",
+          transition: isDragging ? "none" : "width 0.2s ease-in-out",
         }}
       >
-        <div style={{ minWidth }}>{children}</div>
+        <div style={{ minWidth }} className="h-full">{children}</div>
       </div>
       {!collapsed && (
         <div
-          className="cursor-col-resize flex-shrink-0 flex items-center justify-center relative select-none group z-20"
-          style={{
-            width: 6,
-            marginLeft: 0,
-            marginRight: -5,
-          }}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          tabIndex={0}
+          className="cursor-col-resize flex-shrink-0 relative select-none group z-20 focus-visible:outline-none"
+          style={{ width: 6, marginRight: -5 }}
           onMouseDown={handleMouseDown}
           onDoubleClick={handleDoubleClick}
+          onKeyDown={handleKeyDown}
         >
-          {/* 分割线 — 位于侧边栏与主面板交界处，也是拖拽区的左边缘 */}
           <div
             className={[
               "absolute inset-y-0 left-0 w-px transition-all duration-200",
-              isActive
+              isDragging
                 ? "bg-ring shadow-[0_0_6px_0_var(--ring)]"
-                : "bg-border group-hover:bg-muted-foreground/20",
+                : "bg-border group-hover:bg-muted-foreground/20 group-focus-visible:bg-ring",
             ].join(" ")}
           />
-
-          {/* 拖拽手柄指示器 — 居中于线右侧的拖拽区内 */}
           <div
             className={[
               "absolute top-1/2 -translate-y-1/2 flex flex-col items-center gap-[3px] transition-all duration-200 z-10",
-              isActive
-                ? "opacity-100 scale-110"
-                : "opacity-0 group-hover:opacity-100",
+              isDragging ? "opacity-100 scale-110" : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100",
             ].join(" ")}
             style={{ left: 3 }}
           >
-            <div
-              className={[
-                "w-[3px] h-[3px] rounded-full transition-all duration-200",
-                isActive
-                  ? "bg-ring shadow-[0_0_4px_0_var(--ring)]"
-                  : "bg-muted-foreground/40 group-hover:bg-muted-foreground/50",
-              ].join(" ")}
-            />
-            <div
-              className={[
-                "w-[3px] h-[3px] rounded-full transition-all duration-200",
-                isActive
-                  ? "bg-ring shadow-[0_0_4px_0_var(--ring)]"
-                  : "bg-muted-foreground/40 group-hover:bg-muted-foreground/50",
-              ].join(" ")}
-            />
-            <div
-              className={[
-                "w-[3px] h-[3px] rounded-full transition-all duration-200",
-                isActive
-                  ? "bg-ring shadow-[0_0_4px_0_var(--ring)]"
-                  : "bg-muted-foreground/40 group-hover:bg-muted-foreground/50",
-              ].join(" ")}
-            />
+            {[0, 1, 2].map(index => (
+              <div
+                key={index}
+                className={[
+                  "w-[3px] h-[3px] rounded-full transition-all duration-200",
+                  isDragging ? "bg-ring shadow-[0_0_4px_0_var(--ring)]" : "bg-muted-foreground/40 group-hover:bg-muted-foreground/50",
+                ].join(" ")}
+              />
+            ))}
           </div>
         </div>
       )}

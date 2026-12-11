@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/x-icon" href="favicon.ico" />
     <script>
+      // 部署路径前缀（dufs --path-prefix）与静态资源前缀（dufs --assets），
+      // 由 dufs 在响应目录请求时把两个占位符替换成真实路径。
+      window.__DUFS_PREFIX__ = "__PATH_PREFIX__";
+      window.__DUFS_ASSETS_PREFIX__ = "__ASSETS_PREFIX__";
+    </script>
+    <script>
       // 为旧浏览器/WebView2 补充 Iterator 支持（pdfjs-dist modern build 依赖 Iterator.prototype.join）
       if (typeof Iterator === 'undefined') {
         var IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
@@ -17,33 +23,19 @@
       }
     </script>
     <script>
-      const theme = localStorage.getItem("dufs-theme")
-      if (theme === "dark" || (!theme && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-        document.documentElement.classList.add('dark')
-      }
-      // XHR 读取 config.json，覆盖构建时嵌入的默认配置
-      {
-        try {
-          const xhr = new XMLHttpRequest()
-          xhr.open("GET", "./config.json", false)
-          xhr.send()
-          const embedded = document.getElementById("dufs-config")
-          if (embedded) {
-            let cfg
-            try { cfg = JSON.parse(embedded.textContent) } catch (_) {}
-            if (xhr.status === 200) {
-              try {
-                const overrides = JSON.parse(xhr.responseText)
-                cfg = { ...cfg, ...overrides }
-                if (overrides.logo === '' || overrides.logo === null) delete cfg._logoData
-                if (overrides.dark_logo === '' || overrides.dark_logo === null) delete cfg._darkLogoData
-                embedded.textContent = JSON.stringify(cfg)
-              } catch (_) {}
-            }
-            document.title = (cfg && (cfg.site_title || cfg.logo_text)) || ''
-          }
-        } catch (_) {}
-      }
+      // 首屏主题：避免深浅色闪烁
+      try {
+        var storedTheme = localStorage.getItem("dufs-theme")
+        var embed = document.getElementById("dufs-config")
+        var cfg = {}
+        try { if (embed && embed.textContent) cfg = JSON.parse(embed.textContent) } catch (_) {}
+        var preferDark = storedTheme === "dark" || (!storedTheme && cfg.theme === "dark")
+        if (!storedTheme && cfg.theme !== "dark" && cfg.theme !== "light") {
+          preferDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+        }
+        if (preferDark) document.documentElement.classList.add("dark")
+        if (cfg.site_title || cfg.logo_text) document.title = cfg.site_title || cfg.logo_text
+      } catch (_) {}
     </script>
     <title>Dufs</title>
   </head>

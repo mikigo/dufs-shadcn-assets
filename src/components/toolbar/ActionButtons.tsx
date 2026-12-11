@@ -1,20 +1,27 @@
 import { useAppState } from "@/context/AppContext"
 import { Button } from "@/components/ui/button"
 import { Upload, FolderPlus, FilePlus, Download, PanelLeft, LayoutGrid, List, RefreshCw } from "lucide-react"
-import { enqueueUpload, createFolder, createFile, fetchIndexData } from "@/api/dufs"
-import { newUrl, pathsToEntries } from "@/lib/utils"
+import { createFolder, createFile, enqueueUpload, fetchIndexData, newUrl, pushHistory, withQuery, toRequestUrl } from "@/api/dufs"
+import { pathsToEntries } from "@/lib/utils"
 import { useRef, type Dispatch } from "react"
 import type { AppAction } from "@/types/dufs"
 
 async function refreshDir(currentPath: string, dispatch: Dispatch<AppAction>) {
   try {
     const data = await fetchIndexData(currentPath)
-    if (data.paths) {
-      const entries = pathsToEntries(data.paths, data.href)
-      dispatch({ type: "TREE_SET_CHILDREN", parentPath: data.href.replace(/\/$/, "") || "/", entries })
-    }
     dispatch({ type: "SET_CURRENT", path: data.href, data })
+    if (data.paths) {
+      dispatch({
+        type: "TREE_SET_CHILDREN",
+        parentPath: data.href.replace(/\/$/, "") || "/",
+        entries: pathsToEntries(data.paths, data.href),
+      })
+    }
   } catch {}
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 export function ActionButtons() {
@@ -23,72 +30,80 @@ export function ActionButtons() {
   const uploadId = useRef(0)
 
   const handleUpload = (files: FileList) => {
-    let completed = 0
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i]
-      if (file.size === 0) continue
+    const valid = Array.from(files).filter(file => file.size > 0)
+    if (valid.length === 0) return
+
+    let pending = valid.length
+    const done = () => {
+      pending -= 1
+      if (pending === 0) refreshDir(state.currentPath, dispatch)
+    }
+
+    for (const file of valid) {
       const id = ++uploadId.current
-      const item = {
-        id,
-        name: file.name,
-        file,
-        url: newUrl(state.currentPath, file.name),
-        uploaded: 0,
-        status: "pending" as const,
-      }
-      dispatch({ type: "ADD_UPLOAD", item })
-      enqueueUpload(id, file, item.url, {
-        onProgress: (id: number, uploaded: number) => {
-          dispatch({ type: "UPDATE_UPLOAD", id, updates: { uploaded, status: "uploading" } })
+      const url = newUrl(state.currentPath, file.name)
+      dispatch({ type: "ADD_UPLOAD", item: { id, name: file.name, file, url, uploaded: 0, status: "pending" } })
+      enqueueUpload(id, file, url, {
+        onProgress: (uploadId, uploaded) => {
+          dispatch({ type: "UPDATE_UPLOAD", id: uploadId, updates: { uploaded, status: "uploading" } })
         },
-        onComplete: (id: number) => {
-          dispatch({ type: "UPDATE_UPLOAD", id, updates: { status: "done" } })
-          if (++completed === files.length) {
-            refreshDir(state.currentPath, dispatch)
-          }
+        onComplete: (uploadId) => {
+          dispatch({ type: "UPDATE_UPLOAD", id: uploadId, updates: { uploaded: file.size, status: "done" } })
+          done()
         },
-        onError: (id: number, error: string) => {
-          dispatch({ type: "UPDATE_UPLOAD", id, updates: { status: "error", errorMessage: error } })
-          if (++completed === files.length) {
-            refreshDir(state.currentPath, dispatch)
-          }
+        onError: (uploadId, error) => {
+          dispatch({ type: "UPDATE_UPLOAD", id: uploadId, updates: { status: "error", errorMessage: error } })
+          done()
         },
       })
     }
   }
 
   const handleNewFolder = async () => {
-    const name = prompt("Enter folder name")
+    const name = prompt("Enter folder name")?.trim()
     if (!name) return
-    const url = newUrl(state.currentPath, name)
-    await createFolder(url)
-    const { fetchIndexData } = await import("@/api/dufs")
-    const data = await fetchIndexData(state.currentPath)
-    dispatch({ type: "SET_CURRENT", path: state.currentPath, data })
+    try {
+      await createFolder(newUrl(state.currentPath, name) + "/")
+      await refreshDir(state.currentPath, dispatch)
+    } catch (error) {
+      alert(`Create folder failed: ${errorText(error)}`)
+    }
   }
 
   const handleNewFile = async () => {
-    const name = prompt("Enter file name")
+    const name = prompt("Enter file name")?.trim()
     if (!name) return
     const url = newUrl(state.currentPath, name)
-    await createFile(url)
-    window.location.href = url + "?edit"
+    try {
+      await createFile(url)
+      await refreshDir(state.currentPath, dispatch)
+      pushHistory(withQuery(url, { view: "" }))
+      dispatch({ type: "TREE_SELECT", path: url })
+    } catch (error) {
+      alert(`Create file failed: ${errorText(error)}`)
+    }
   }
 
   const handleDownload = () => {
-    const a = document.createElement("a")
-    a.href = state.currentPath + "?zip"
-    a.download = ""
-    a.click()
+    const anchor = document.createElement("a")
+    anchor.href = toRequestUrl(state.currentPath) + (state.currentPath.includes("?") ? "&" : "?") + "zip"
+    anchor.download = ""
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
   }
 
   const handleRefresh = async () => {
-    const params = new URLSearchParams(window.location.search)
-    const q = params.get("q")
-    const path = q ? state.currentPath + "?q=" + encodeURIComponent(q) : state.currentPath
-    const data = await fetchIndexData(path)
-    dispatch({ type: "TREE_REPLACE_ROOT", nodes: [] })
-    dispatch({ type: "SET_CURRENT", path: state.currentPath, data })
+    const query = new URLSearchParams(window.location.search).get("q")
+    const dir = state.currentPath.replace(/\/$/, "") || "/"
+    const target = query ? withQuery(dir, { q: query }) : dir
+    await refreshDir(target, dispatch)
+  }
+
+  const toggleView = () => {
+    const next = state.viewMode === "icons" ? "list" : "icons"
+    dispatch({ type: "SET_VIEW_MODE", mode: next })
+    localStorage.setItem("dufs-view-mode", next)
   }
 
   return (
@@ -108,7 +123,10 @@ export function ActionButtons() {
             type="file"
             multiple
             className="hidden"
-            onChange={(e) => e.target.files && handleUpload(e.target.files)}
+            onChange={event => {
+              if (event.target.files) handleUpload(event.target.files)
+              event.target.value = ""
+            }}
           />
           <Button variant="ghost" size="icon" onClick={handleNewFolder} title="New folder">
             <FolderPlus data-icon />
@@ -122,9 +140,10 @@ export function ActionButtons() {
         <RefreshCw data-icon />
       </Button>
       <Button
-        variant="ghost" size="icon"
+        variant="ghost"
+        size="icon"
         title={state.viewMode === "icons" ? "Show as list" : "Show as icons"}
-        onClick={() => { const next = state.viewMode === "icons" ? "list" : "icons"; dispatch({ type: "SET_VIEW_MODE", mode: next }); localStorage.setItem("dufs-view-mode", next) }}
+        onClick={toggleView}
       >
         {state.viewMode === "icons" ? <LayoutGrid data-icon /> : <List data-icon />}
       </Button>

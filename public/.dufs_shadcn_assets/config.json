@@ -2,7 +2,7 @@
   "site_title": "dufs-shadcn-assets",
   "logo_text": "dufs-shadcn-assets",
   "logo": "./logo.svg",
-  "dark_logo": "./dark-logo.svg",
+  "dark_logo": "./logo-dark.svg",
   "logo_size": "28px",
   "logo_text_font_size": "20px",
   "view_mode": "list",

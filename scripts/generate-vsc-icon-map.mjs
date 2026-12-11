@@ -1,115 +1,169 @@
-// 解析 vscode-icons 映射文件，生成图标查找表
+// 解析 vscode-icons 映射文件，生成图标查找表与内联 SVG 资源
+// 用法: node scripts/generate-vsc-icon-map.mjs
 import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync } from "fs"
-import { resolve, basename, dirname } from "path"
+import { resolve, basename } from "path"
 
-// 优先使用项目自带的映射文件，找不到则回退到 VS Code 扩展目录
-const scriptDir = dirname(new URL(import.meta.url).pathname.replace(/^\/([a-zA-Z]):/, "$1:"))
+const scriptDir = import.meta.dirname
 const localMapping = resolve(scriptDir, "vsicons-icon-theme.json")
-const vscExtDir = "C:\\Users\\Administrator\\.vscode\\extensions\\vscode-icons-team.vscode-icons-13.0.0"
-const mappingPath = existsSync(localMapping) ? localMapping : resolve(vscExtDir, "dist/src/vsicons-icon-theme.json")
-const iconsSrc = existsSync(localMapping) ? resolve(scriptDir, "..", "src/assets/vsc-icons") : resolve(vscExtDir, "icons")
+// 仅在本地映射文件缺失时才回退到 VS Code 扩展目录
+const vscExtDir = process.env.VSCODE_ICONS_DIR || ""
+const mappingPath = existsSync(localMapping)
+  ? localMapping
+  : resolve(vscExtDir, "dist/src/vsicons-icon-theme.json")
+const iconsSrc = existsSync(localMapping)
+  ? resolve(scriptDir, "..", "src/assets/vsc-icons")
+  : resolve(vscExtDir, "icons")
 const projectRoot = resolve(scriptDir, "..")
-const iconsDest = resolve(projectRoot, "src/assets/vsc-icons")
 const mapOutput = resolve(projectRoot, "src/generated/vsc-icon-map.ts")
+const svgOutput = resolve(projectRoot, "src/generated/vsc-icon-svg.ts")
+
+if (!existsSync(mappingPath)) {
+  console.error(`未找到图标映射文件: ${mappingPath}`)
+  console.error("请把 vscode-icons 的 vsicons-icon-theme.json 放到 scripts/ 下，或设置 VSCODE_ICONS_DIR")
+  process.exit(1)
+}
 
 // 如果使用本地映射文件但 icons 目录不存在，从 VS Code 扩展拷贝
-if (existsSync(localMapping) && !existsSync(iconsSrc)) {
+if (existsSync(localMapping) && !existsSync(iconsSrc) && vscExtDir) {
   const vscIcons = resolve(vscExtDir, "icons")
   if (existsSync(vscIcons)) {
     mkdirSync(iconsSrc, { recursive: true })
-    const files = readdirSync(vscIcons)
-    for (const f of files) { copyFileSync(resolve(vscIcons, f), resolve(iconsSrc, f)) }
+    for (const f of readdirSync(vscIcons)) copyFileSync(resolve(vscIcons, f), resolve(iconsSrc, f))
   }
 }
 
-const raw = readFileSync(mappingPath, "utf-8")
+const theme = JSON.parse(readFileSync(mappingPath, "utf-8"))
+const defs = theme.iconDefinitions || {}
 
-function extractSection(raw, sectionName) {
-  const startIdx = raw.indexOf(`"${sectionName}"`)
-  if (startIdx === -1) return null
-  const colonIdx = raw.indexOf(":", startIdx)
-  const openIdx = raw.indexOf("{", colonIdx)
-  if (openIdx === -1) return null
-  let depth = 1
-  let i = openIdx + 1
-  for (; i < raw.length && depth > 0; i++) {
-    if (raw[i] === "{") depth++
-    else if (raw[i] === "}") depth--
-  }
-  return raw.substring(openIdx + 1, i - 1)
+/** iconDefinition 名称 → svg 文件名词干（去掉目录与扩展名） */
+function iconFile(definitionName) {
+  const def = defs[definitionName]
+  if (!def || !def.iconPath) return null
+  return basename(def.iconPath, ".svg")
 }
 
-function parseIconDefs(raw) {
-  const defs = {}
-  const section = extractSection(raw, "iconDefinitions")
-  if (!section) return defs
-  // 每个定义: "name": { "iconPath": "..." }
-  const re = /"([^"]+)"\s*:\s*\{[^}]*"iconPath"\s*:\s*"([^"]+)"\s*[^}]*\}/g
-  let match
-  while ((match = re.exec(section)) !== null) {
-    defs[match[1]] = match[2]
-  }
-  return defs
-}
-
-function extractIconName(iconPath) {
-  return basename(iconPath, ".svg")
-}
-
-function parseSection(raw, sectionName, defs) {
+function buildSection(section) {
   const result = {}
-  const section = extractSection(raw, sectionName)
-  if (!section) return result
-  for (const m of section.matchAll(/"([^"]+)"\s*:\s*"([^"]+)"/g)) {
-    result[m[1]] = extractIconName(defs[m[2]] || m[2])
+  for (const [key, value] of Object.entries(section || {})) {
+    const name = iconFile(value)
+    if (name) result[key] = name
   }
   return result
 }
 
-const defs = parseIconDefs(raw)
-console.log(`Parsed ${Object.keys(defs).length} icon definitions`)
+const exts = buildSection(theme.fileExtensions)
+const files = buildSection(theme.fileNames)
+const folders = buildSection(theme.folderNames)
 
-const exts = parseSection(raw, "fileExtensions", defs)
-const files = parseSection(raw, "fileNames", defs)
-const folders = parseSection(raw, "folderNames", defs)
-const langIds = parseSection(raw, "languageIds", defs)
+/** 当前主题使用的默认图标 */
+const defaultFile = iconFile(theme.file) || "default_file"
+const defaultFolder = iconFile(theme.folder) || "default_folder"
 
-console.log(`Extensions: ${Object.keys(exts).length}, Filenames: ${Object.keys(files).length}, Folders: ${Object.keys(folders).length}, LanguageIds: ${Object.keys(langIds).length}`)
+console.log(`Extensions: ${Object.keys(exts).length}, Filenames: ${Object.keys(files).length}, Folders: ${Object.keys(folders).length}`)
 
-// 收集被引用的图标（包括所有来源）
-const referencedIcons = new Set()
-referencedIcons.add("default_file")
-referencedIcons.add("default_folder")
-referencedIcons.add("default_root_folder")
-referencedIcons.add("default_root_folder_opened")
-for (const name of Object.values(exts)) referencedIcons.add(name)
-for (const name of Object.values(files)) referencedIcons.add(name)
-for (const name of Object.values(folders)) referencedIcons.add(name)
-for (const name of Object.values(langIds)) referencedIcons.add(name)
-console.log(`Unique icons: ${referencedIcons.size}`)
+// 收集需要内联的图标
+// 注：主题里的 *_opened 文件夹图标在仓库中不存在，展开态复用同一图标
+const referenced = new Set([defaultFile, defaultFolder])
+for (const map of [exts, files, folders]) {
+  for (const name of Object.values(map)) referenced.add(name)
+}
 
-// 拷贝 SVG
-if (!existsSync(iconsDest)) mkdirSync(iconsDest, { recursive: true })
-let copied = 0
-for (const name of referencedIcons) {
-  const src = resolve(iconsSrc, name + ".svg")
-  const dest = resolve(iconsDest, name + ".svg")
-  if (existsSync(src) && !existsSync(dest)) {
-    copyFileSync(src, dest)
-    copied++
+// 前端回退表（src/components/file-tree/VscFileIcon.tsx 中的 COMMON_EXT_MAP / COMMON_FILE_MAP）
+// 这些图标不在 vscode-icons 的映射里，需要手动纳入内联集合
+const fallbackSource = readFileSync(
+  resolve(projectRoot, "src/components/file-tree/VscFileIcon.tsx"),
+  "utf-8",
+)
+const fallbackValues = [...fallbackSource.matchAll(/:\s*"((?:file|folder)_type_[a-z0-9_]+)"/g)].map(m => m[1])
+if (fallbackValues.length > 0) {
+  for (const name of fallbackValues) referenced.add(name)
+} else {
+  console.warn("未能解析图标回退表，回退图标可能缺失")
+}
+
+// 只保留实际存在的 SVG，避免引用不存在的图标导致渲染空白
+const available = new Set()
+if (existsSync(iconsSrc)) {
+  for (const f of readdirSync(iconsSrc)) {
+    if (f.endsWith(".svg")) available.add(basename(f, ".svg"))
   }
 }
-console.log(`Copied ${copied} icons to src/assets/vsc-icons`)
+const icons = [...referenced].filter(name => available.has(name)).sort()
+const missing = [...referenced].filter(name => !available.has(name))
+if (missing.length > 0) {
+  console.warn(`跳过 ${missing.length} 个不存在的图标: ${missing.slice(0, 5).join(", ")}${missing.length > 5 ? " …" : ""}`)
+}
 
-// 生成 TypeScript
+// ---------------------------------------------------------------- SVG 处理
+// 多个 SVG 同时内联到同一文档时，id（渐变/裁剪/蒙版）与 <style> 内的类名会互相覆盖。
+// 这里给每个图标的 id / class 加唯一前缀，并按主题默认尺寸清理。
+function sanitizeSvg(svg, prefix) {
+  let out = svg
+    // 去掉 <title>/<desc>（无可视效果，且会污染无障碍树）
+    .replace(/<title>[\s\S]*?<\/title>/gi, "")
+    .replace(/<desc>[\s\S]*?<\/desc>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    // 尺寸交给 CSS 控制，去掉固定宽高
+    .replace(/\s(width|height)\s*=\s*"[^"]*"/gi, "")
+
+  // 收集需要加前缀的 id 与 class
+  const ids = new Set()
+  for (const m of out.matchAll(/\sid="([^"]+)"/g)) ids.add(m[1])
+  const classes = new Set()
+  for (const m of out.matchAll(/\sclass="([^"]+)"/g)) {
+    for (const c of m[1].split(/\s+/)) if (c) classes.add(c)
+  }
+
+  // 属性值替换
+  for (const id of ids) {
+    out = out.split(`id="${id}"`).join(`id="${prefix}${id}"`)
+    out = out.split(`url(#${id})`).join(`url(#${prefix}${id})`)
+    out = out.split(`href="#${id}"`).join(`href="#${prefix}${id}"`)
+  }
+  for (const cls of classes) {
+    const re = new RegExp(`(class="[^"]*)\\b${escapeRe(cls)}\\b`, "g")
+    out = out.replace(re, `$1${prefix}${cls}`)
+  }
+
+  // <style> 内的选择器同样加前缀（.cls-1 / #a）；只处理选择器，
+  // 不能碰声明里的十六进制颜色（fill:#fff 会被误伤）
+  out = out.replace(/<style([^>]*)>([\s\S]*?)<\/style>/gi, (_full, attrs, css) => {
+    const scoped = css.replace(/([^{}]+)\{/g, (match, selector) => {
+      const prefixed = selector.replace(/([.#])(-?[A-Za-z_][\w-]*)/g, (_m, sigil, name) => `${sigil}${prefix}${name}`)
+      return prefixed + "{"
+    })
+    return `<style${attrs}>${scoped}</style>`
+  })
+
+  return out.replace(/>\s+</g, "><").trim()
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function toIdentifier(name) {
+  return "s_" + name.replace(/[^a-zA-Z0-9_]/g, "_")
+}
+
+const svgEntries = []
+icons.forEach((name, index) => {
+  const raw = readFileSync(resolve(iconsSrc, name + ".svg"), "utf-8")
+  const prefix = `i${index}_`
+  svgEntries.push(`export const ${toIdentifier(name)} = ${JSON.stringify(sanitizeSvg(raw, prefix))}`)
+})
+console.log(`Inlined ${svgEntries.length} icons`)
+
+// ---------------------------------------------------------------- 映射表输出
 function formatMap(obj, indent = "  ") {
   return Object.entries(obj)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${indent}"${k}": "${v}"`)
+    .map(([k, v]) => `${indent}${JSON.stringify(k)}: ${JSON.stringify(v)}`)
     .join(",\n")
 }
 
-const tsContent = `// Auto-generated by generate-vsc-icon-map.mjs
+const mapContent = `// Auto-generated by generate-vsc-icon-map.mjs — 请勿手动修改
+// 图标来源: vscode-icons (MIT)
 export const extToIcon: Record<string, string> = {
 ${formatMap(exts)}
 }
@@ -122,42 +176,22 @@ export const folderNameToIcon: Record<string, string> = {
 ${formatMap(folders)}
 }
 
-export const langToIcon: Record<string, string> = {
-${formatMap(langIds)}
-}
+export const DEFAULT_FILE_ICON = ${JSON.stringify(defaultFile)}
+export const DEFAULT_FOLDER_ICON = ${JSON.stringify(defaultFolder)}
+`
 
-export const DEFAULT_FILE_ICON = "default_file"
-export const DEFAULT_FOLDER_ICON = "default_folder"
+const svgContent = `// Auto-generated by generate-vsc-icon-map.mjs — 请勿手动修改
+// 所有 SVG 已完成 id/class 前缀化，可安全内联到同一文档
+${svgEntries.join("\n\n")}
+
+export const iconSvg: Record<string, string> = {
+${icons.map(name => `  ${JSON.stringify(name)}: ${toIdentifier(name)}`).join(",\n")}
+}
 `
 
 const genDir = resolve(projectRoot, "src/generated")
-if (!existsSync(genDir)) mkdirSync(genDir)
-
-// 生成字符映射表
-writeFileSync(mapOutput, tsContent, "utf-8")
+if (!existsSync(genDir)) mkdirSync(genDir, { recursive: true })
+writeFileSync(mapOutput, mapContent, "utf-8")
+writeFileSync(svgOutput, svgContent, "utf-8")
 console.log(`Generated: ${mapOutput}`)
-
-// 生成图标导入文件
-const allIcons = [...referencedIcons].sort()
-const importLines = allIcons
-  .map(name => `import ${toValidIdent(name)} from "@/assets/vsc-icons/${name}.svg?raw"`)
-  .join("\n")
-const iconEntries = allIcons
-  .map(name => `  "${name}": ${toValidIdent(name)},`)
-  .join("\n")
-
-function toValidIdent(name) {
-  return "_" + name.replace(/[^a-zA-Z0-9_]/g, "_")
-}
-
-const modulesContent = `// Auto-generated icon modules
-${importLines}
-
-export const iconModules: Record<string, string> = {
-${iconEntries}
-}
-`
-
-const modulesOutput = resolve(projectRoot, "src/generated/vsc-icon-modules.ts")
-writeFileSync(modulesOutput, modulesContent, "utf-8")
-console.log(`Generated icon modules: ${modulesOutput}`)
+console.log(`Generated: ${svgOutput}`)

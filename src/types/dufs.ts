@@ -16,9 +16,9 @@ export interface DufsData {
   allow_search: boolean
   allow_archive: boolean
   auth: boolean
-  user: string
+  user: string | null
   dir_exists: boolean
-  editable: string
+  editable?: string | boolean
 }
 
 export type ViewMode = "list" | "icons"
@@ -35,6 +35,17 @@ export interface TreeStateNode {
   children: TreeStateNode[] | null
   stale: boolean
   loaded: boolean
+}
+
+export interface UploadItem {
+  id: number
+  name: string
+  file: File
+  url: string
+  uploaded: number
+  status: "pending" | "uploading" | "done" | "error" | "canceled"
+  errorMessage?: string
+  rootDir?: string
 }
 
 export interface AppState {
@@ -55,17 +66,6 @@ export interface AppState {
   uploads: UploadItem[]
 }
 
-export interface UploadItem {
-  id: number
-  name: string
-  file: File
-  url: string
-  uploaded: number
-  status: "pending" | "uploading" | "done" | "error"
-  errorMessage?: string
-  rootDir?: string
-}
-
 export type AppAction =
   | { type: "TREE_EXPAND"; path: string }
   | { type: "TREE_COLLAPSE"; path: string }
@@ -78,6 +78,7 @@ export type AppAction =
   | { type: "ADD_UPLOAD"; item: UploadItem }
   | { type: "UPDATE_UPLOAD"; id: number; updates: Partial<UploadItem> }
   | { type: "REMOVE_UPLOAD"; id: number }
+  | { type: "CLEAR_FINISHED_UPLOADS" }
   | { type: "TOGGLE_SIDEBAR" }
   | { type: "SET_VIEW_MODE"; mode: ViewMode }
   | { type: "SET_LOADING"; path: string | null }

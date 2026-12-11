@@ -31,13 +31,13 @@ jobs:
       - name: Package dist
         run: |
           cd dist
-          zip -r ../assets.zip .
+          zip -r ../dist.zip .
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
-          files: assets.zip
+          files: dist.zip
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

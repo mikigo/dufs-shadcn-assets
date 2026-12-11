@@ -1,66 +1,57 @@
-import { type ReactNode, useState, useEffect } from "react"
+import { type ReactNode } from "react"
 
-interface DufsConfig {
+export interface SiteConfig {
   logo_text?: string
   logo?: string
   dark_logo?: string
   logo_size?: string
   logo_text_font_size?: string
-}
-
-const CONFIG_PATH = "/.dufs_shadcn_assets"
-
-function getBuildConfig(): DufsConfig {
-  try {
-    const el = document.getElementById("dufs-config")
-    if (el?.textContent) return JSON.parse(el.textContent)
-  } catch {}
-  return {}
+  [key: string]: unknown
 }
 
 interface Props {
+  config: SiteConfig
+  dark: boolean
   children: ReactNode
 }
 
-export function Sidebar({ children }: Props) {
-  const [config, setConfig] = useState<DufsConfig>(getBuildConfig)
-  const isDark = document.documentElement.classList.contains("dark")
+const CONFIG_DIR = "/.dufs_shadcn_assets"
 
-  useEffect(() => {
-    fetch(CONFIG_PATH + "/config.json", { cache: "no-store" })
-      .then(r => { if (r.ok) return r.json() })
-      .then(runtimeCfg => {
-        if (runtimeCfg) setConfig(prev => ({ ...prev, ...runtimeCfg }))
-      })
-      .catch(() => {})
-  }, [])
+/** "./logo.svg" → "<部署前缀>/.dufs_shadcn_assets/logo.svg" */
+function resolveAssetPath(path: string | undefined): string | undefined {
+  if (!path) return undefined
+  if (/^(https?:)?\/\//.test(path) || path.startsWith("/")) return path
+  const prefix = (window as unknown as { __DUFS_PREFIX__?: string }).__DUFS_PREFIX__ || "/"
+  const dir = CONFIG_DIR.startsWith("/") ? CONFIG_DIR.slice(1) : CONFIG_DIR
+  return prefix.replace(/\/$/, "") + "/" + dir + "/" + path.replace(/^\.\//, "")
+}
 
+export function Sidebar({ config, dark, children }: Props) {
   const logoSize = config.logo_size || "28px"
-  const logoSrc = isDark ? (config.dark_logo ?? config.logo) : config.logo
-  const fullLogoSrc = logoSrc?.startsWith(".") ? CONFIG_PATH + logoSrc.slice(1) : logoSrc
+  const logoSrc = resolveAssetPath(dark ? config.dark_logo ?? config.logo : config.logo)
 
   return (
     <div className="h-full flex flex-col bg-sidebar">
       <div className="flex items-center gap-2.5 px-4 py-3 border-b border-sidebar-border shrink-0">
-        {fullLogoSrc && (
+        {logoSrc && (
           <img
-            src={fullLogoSrc}
-            alt="Logo"
+            src={logoSrc}
+            alt=""
             style={{ width: logoSize, height: logoSize }}
-            className="rounded-md"
-            onError={(e) => { (e.target as HTMLImageElement).style.display = "none" }}
+            className="rounded-md object-contain"
+            onError={event => { event.currentTarget.style.display = "none" }}
           />
         )}
         {config.logo_text && (
           <span
-            className="font-semibold text-sidebar-foreground tracking-tight"
+            className="font-semibold text-sidebar-foreground tracking-tight truncate"
             style={{ fontSize: config.logo_text_font_size || "20px" }}
           >
             {config.logo_text}
           </span>
         )}
       </div>
-      {children}
+      <div className="flex-1 min-h-0">{children}</div>
     </div>
   )
 }

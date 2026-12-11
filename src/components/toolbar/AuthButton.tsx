@@ -15,21 +15,14 @@ export function AuthButton() {
       dispatch({ type: "SET_AUTH", auth: { required: true, user } })
     } catch {
       dispatch({ type: "SET_AUTH_LOADING", loading: false })
-      window.location.reload()
-    }
-  }
-
-  const handleLogout = () => {
-    if (state.auth.user) {
-      doLogout(state.currentPath, state.auth.user)
     }
   }
 
   if (state.auth.user) {
     return (
       <div className="flex items-center gap-1 text-sm">
-        <span className="text-muted-foreground">{state.auth.user}</span>
-        <Button variant="ghost" size="icon" onClick={handleLogout}>
+        <span className="text-muted-foreground max-w-32 truncate">{state.auth.user}</span>
+        <Button variant="ghost" size="icon" onClick={() => doLogout(state.currentPath)} title="Logout">
           <LogOut data-icon />
         </Button>
       </div>
@@ -37,12 +30,7 @@ export function AuthButton() {
   }
 
   return (
-    <Button
-      variant="ghost"
-      size="icon"
-      onClick={handleLogin}
-      disabled={state.auth.loading}
-    >
+    <Button variant="ghost" size="icon" onClick={handleLogin} disabled={state.auth.loading} title="Login">
       <LogIn data-icon />
     </Button>
   )
