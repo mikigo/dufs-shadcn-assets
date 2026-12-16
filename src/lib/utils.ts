@@ -9,6 +9,13 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
+/** 文件名排序：数字按数值比较（file2 < file10），忽略大小写；复用单个 Collator 避免逐条构造 */
+const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
+
+export function compareNames(a: string, b: string): number {
+  return nameCollator.compare(a, b)
+}
+
 export function formatFileSize(size: number | null | undefined): [number, string] {
   if (size == null || size === 0) return [0, "B"]
   const sizes = ["B", "KB", "MB", "GB", "TB", "PB"]

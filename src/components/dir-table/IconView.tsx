@@ -1,14 +1,22 @@
-import { useMemo, useState } from "react"
+import { memo, useEffect, useMemo, useState } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
+import { ArrowRightLeft, Download, FileSymlink, FolderSymlink, Trash2 } from "lucide-react"
 import { useAppState } from "@/context/AppContext"
-import { formatFileSize, formatDirSize, visiblePaths } from "@/lib/utils"
-import { Download, Trash2, ArrowRightLeft, FolderSymlink, FileSymlink, Link2 } from "lucide-react"
-import { VscFileIcon } from "@/components/file-tree/VscFileIcon"
-import { DeleteDialog } from "@/components/dialogs/DeleteDialog"
-import { MoveRenameDialog } from "@/components/dialogs/MoveRenameDialog"
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu"
 import { Button } from "@/components/ui/button"
-import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu"
-import { useFileActions } from "@/hooks/useFileActions"
+import { VscFileIcon } from "@/components/file-tree/VscFileIcon"
+import { useDirInteractions } from "@/components/dir-table/DirInteractions"
+import { itemSize, useSortedPaths, type SortKey, type SortState } from "@/lib/dirItems"
+import { useScrollContainer } from "@/lib/scrollContainer"
+import { useElementWidth, useVirtualScrollMargin } from "@/lib/virtual"
 import type { PathItem } from "@/types/dufs"
+
+/** 网格布局参数：单元格最小宽度与间距，列数按容器宽度换算 */
+const MIN_CELL_WIDTH = 148
+const GAP = 12
+/** 单元格高度 = 内边距 + 图标 + 两行文件名 + 大小 */
+const CELL_HEIGHT = 132
+const ROW_GAP = 12
 
 function getLargeIcon(item: PathItem) {
   switch (item.path_type) {
@@ -19,36 +27,103 @@ function getLargeIcon(item: PathItem) {
   }
 }
 
+interface CellProps {
+  item: PathItem
+  index: number
+  left: number
+  width: number
+  allowUpload: boolean
+  allowDelete: boolean
+  onOpen: (item: PathItem) => void
+  onMove: (item: PathItem) => void
+  onDelete: (item: PathItem) => void
+  onDownload: (item: PathItem) => void
+}
+
+const Cell = memo(function Cell({
+  item, index, left, width, allowUpload, allowDelete, onOpen, onMove, onDelete, onDownload,
+}: CellProps) {
+  const size = useMemo(() => itemSize(item), [item])
+
+  return (
+    <div
+      role="gridcell"
+      data-dir-index={index}
+      className="absolute top-0 flex flex-col items-center gap-1.5 p-3 rounded-lg border border-border
+                 hover:bg-muted/50 cursor-pointer transition-colors group"
+      style={{ left, width, height: CELL_HEIGHT }}
+      onClick={() => onOpen(item)}
+    >
+      <div className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex gap-0.5">
+        {allowUpload && (
+          <Button variant="ghost" size="icon-xs" onClick={event => { event.stopPropagation(); onMove(item) }} title="Move / Rename">
+            <ArrowRightLeft />
+          </Button>
+        )}
+        {allowDelete && (
+          <Button variant="ghost" size="icon-xs" onClick={event => { event.stopPropagation(); onDelete(item) }} title="Delete">
+            <Trash2 />
+          </Button>
+        )}
+        <Button variant="ghost" size="icon-xs" onClick={event => { event.stopPropagation(); onDownload(item) }} title="Download">
+          <Download />
+        </Button>
+      </div>
+
+      <div className="mt-3">{getLargeIcon(item)}</div>
+      <span className="w-full text-sm text-center leading-tight break-all line-clamp-2 text-primary group-hover:underline">
+        {item.name}
+      </span>
+      <span className="text-[11px] text-muted-foreground text-center truncate w-full">{size}</span>
+    </div>
+  )
+})
+
 export function IconView() {
   const { state } = useAppState()
-  const actions = useFileActions()
-  const [deleteTarget, setDeleteTarget] = useState<PathItem | null>(null)
-  const [moveTarget, setMoveTarget] = useState<PathItem | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [sort, setSort] = useState<{ key: "name" | "mtime"; order: "asc" | "desc" }>({ key: "name", order: "asc" })
+  const [sort, setSort] = useState<SortState>({ key: "name", order: "asc" })
+  const items = useSortedPaths(sort)
+  const { actions, allowUpload, allowDelete, onContextMenu, menu, dialogs, startMove, startDelete } =
+    useDirInteractions(items)
 
-  const sorted = useMemo(() => {
-    const paths = visiblePaths(state.currentData?.paths || [])
-    return [...paths].sort((a, b) => {
-      const aIsDir = a.path_type.endsWith("Dir") ? 1 : 0
-      const bIsDir = b.path_type.endsWith("Dir") ? 1 : 0
-      if (aIsDir !== bIsDir) return bIsDir - aIsDir
-      const cmp = sort.key === "name" ? a.name.localeCompare(b.name) : a.mtime - b.mtime
-      return sort.order === "asc" ? cmp : -cmp
-    })
-  }, [state.currentData?.paths, sort])
+  const scrollRef = useScrollContainer()
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null)
+  const width = useElementWidth(listEl)
+  const scrollMargin = useVirtualScrollMargin(scrollRef, listEl, state.currentPath)
 
-  if (!state.currentData || sorted.length === 0) return null
+  const columns = Math.max(1, Math.floor((width + GAP) / (MIN_CELL_WIDTH + GAP)))
+  const cellWidth = width > 0 ? (width - GAP * (columns - 1)) / columns : MIN_CELL_WIDTH
+  const rowCount = Math.ceil(items.length / columns)
 
-  const toggleSort = (key: "name" | "mtime") => {
+  const virtualizer = useVirtualizer({
+    count: rowCount,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => CELL_HEIGHT + ROW_GAP,
+    overscan: 3,
+    scrollMargin,
+    // 列数变化时行内容会整体改变，key 里带上列数与行首条目，避免复用错位
+    getItemKey: row => `${columns}:${items[row * columns]?.name ?? row}`,
+  })
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }, [state.currentPath, scrollRef])
+
+  const open = actions.open
+  // 解构出稳定引用，避免 Parent 每次渲染都给 memo 单元格传入新函数
+  const download = actions.download
+
+  const toggleSort = (key: SortKey) => {
     setSort(prev => ({ key, order: prev.key === key && prev.order === "asc" ? "desc" : "asc" }))
   }
 
+  if (!state.currentData || items.length === 0) return null
+
   return (
-    <>
-      <div className="flex items-center gap-2 mb-3">
+    <ContextMenu>
+      <div className="flex items-center gap-2 mb-3 h-9">
         <span className="text-xs text-muted-foreground">
-          {sorted.length} {sorted.length === 1 ? "item" : "items"}
+          {items.length} {items.length === 1 ? "item" : "items"}
         </span>
         <div className="flex gap-1 ml-auto">
           <Button variant="ghost" size="sm" className="text-xs h-6" onClick={() => toggleSort("name")}>
@@ -59,101 +134,52 @@ export function IconView() {
           </Button>
         </div>
       </div>
-      <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}>
-        {sorted.map(item => {
-          const isDir = item.path_type.endsWith("Dir")
-          return (
-            <ContextMenu key={item.name}>
-              <ContextMenuTrigger
-                className="flex flex-col items-center gap-1.5 p-3 rounded-lg border border-border
-                           hover:bg-muted/50 cursor-pointer transition-colors group relative"
-                onClick={() => actions.open(item)}
-              >
-                <div className="absolute top-1 right-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex gap-0.5">
-                  {state.currentData?.allow_upload && (
-                    <Button variant="ghost" size="icon-xs" onClick={event => { event.stopPropagation(); setMoveTarget(item) }} title="Move / Rename">
-                      <ArrowRightLeft />
-                    </Button>
-                  )}
-                  {state.currentData?.allow_delete && (
-                    <Button variant="ghost" size="icon-xs" onClick={event => { event.stopPropagation(); setDeleteTarget(item) }} title="Delete">
-                      <Trash2 />
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="icon-xs" onClick={event => { event.stopPropagation(); actions.download(item) }} title="Download">
-                    <Download />
-                  </Button>
-                </div>
 
-                <div className="mt-3">{getLargeIcon(item)}</div>
-                <span className="text-sm text-center leading-tight break-all line-clamp-2 text-primary group-hover:underline">
-                  {item.name}
-                </span>
-                <span className="text-[11px] text-muted-foreground text-center">
-                  {isDir ? formatDirSize(item.size) : formatFileSize(item.size).join(" ")}
-                </span>
-              </ContextMenuTrigger>
-              <ContextMenuContent>
-                <ContextMenuItem onClick={() => actions.copyLink(item)}>
-                  <Link2 />
-                  Copy Link
-                </ContextMenuItem>
-                <ContextMenuItem onClick={() => actions.download(item)}>
-                  <Download />
-                  Download
-                </ContextMenuItem>
-                {state.currentData?.allow_upload && (
-                  <ContextMenuItem onClick={() => setMoveTarget(item)}>
-                    <ArrowRightLeft />
-                    Move / Rename
-                  </ContextMenuItem>
-                )}
-                {state.currentData?.allow_delete && (
-                  <>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem variant="destructive" onClick={() => setDeleteTarget(item)}>
-                      <Trash2 />
-                      Delete
-                    </ContextMenuItem>
-                  </>
-                )}
-              </ContextMenuContent>
-            </ContextMenu>
+      <ContextMenuTrigger
+        ref={setListEl}
+        role="grid"
+        aria-colcount={columns}
+        aria-rowcount={rowCount}
+        onContextMenu={onContextMenu}
+        className="relative w-full"
+        style={{ height: Math.max(0, virtualizer.getTotalSize() - scrollMargin) }}
+      >
+        {virtualizer.getVirtualItems().map(virtualRow => {
+          const start = virtualRow.index * columns
+          const cells = []
+          for (let lane = 0; lane < columns; lane++) {
+            const index = start + lane
+            const item = items[index]
+            if (!item) break
+            cells.push(
+              <Cell
+                key={item.name}
+                item={item}
+                index={index}
+                left={lane * (cellWidth + GAP)}
+                width={cellWidth}
+                allowUpload={allowUpload}
+                allowDelete={allowDelete}
+                onOpen={open}
+                onMove={startMove}
+                onDelete={startDelete}
+                onDownload={download}
+              />,
+            )
+          }
+          return (
+            <div
+              key={virtualRow.key}
+              className="absolute left-0 w-full"
+              style={{ top: virtualRow.start - scrollMargin, height: CELL_HEIGHT }}
+            >
+              {cells}
+            </div>
           )
         })}
-      </div>
-
-      <DeleteDialog
-        open={!!deleteTarget}
-        name={deleteTarget?.name ?? ""}
-        busy={busy}
-        onConfirm={async () => {
-          if (!deleteTarget) return
-          setBusy(true)
-          try {
-            await actions.remove(deleteTarget)
-            setDeleteTarget(null)
-          } catch (error) {
-            console.error("Delete failed:", error)
-          } finally {
-            setBusy(false)
-          }
-        }}
-        onCancel={() => setDeleteTarget(null)}
-      />
-
-      <MoveRenameDialog
-        key={moveTarget?.name ?? "closed"}
-        open={!!moveTarget}
-        item={moveTarget}
-        onConfirm={async (newPath, overwrite) => {
-          if (!moveTarget) return
-          const ok = await actions.move(moveTarget, newPath, overwrite)
-          if (!ok) throw new Error("Target already exists")
-          setMoveTarget(null)
-        }}
-        onCancel={() => setMoveTarget(null)}
-      />
-    </>
+      </ContextMenuTrigger>
+      {menu}
+      {dialogs}
+    </ContextMenu>
   )
 }

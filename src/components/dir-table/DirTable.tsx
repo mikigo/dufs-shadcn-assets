@@ -1,15 +1,19 @@
-import { useMemo, useState } from "react"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Button } from "@/components/ui/button"
+import { memo, useEffect, useMemo, useState } from "react"
+import { useVirtualizer } from "@tanstack/react-virtual"
+import { ArrowRightLeft, Download, FileSymlink, FolderSymlink, Trash2 } from "lucide-react"
 import { useAppState } from "@/context/AppContext"
-import { formatFileSize, formatDirSize, formatMtime, visiblePaths } from "@/lib/utils"
-import { Download, Trash2, ArrowRightLeft, FolderSymlink, FileSymlink } from "lucide-react"
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu"
+import { Button } from "@/components/ui/button"
 import { VscFileIcon } from "@/components/file-tree/VscFileIcon"
-import { DeleteDialog } from "@/components/dialogs/DeleteDialog"
-import { MoveRenameDialog } from "@/components/dialogs/MoveRenameDialog"
-import { ContextMenu, ContextMenuTrigger, ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from "@/components/ui/context-menu"
-import { useFileActions } from "@/hooks/useFileActions"
+import { useDirInteractions } from "@/components/dir-table/DirInteractions"
+import { itemMtime, itemSize, useSortedPaths, type SortKey, type SortState } from "@/lib/dirItems"
+import { useScrollContainer } from "@/lib/scrollContainer"
+import { useVirtualScrollMargin } from "@/lib/virtual"
 import type { PathItem } from "@/types/dufs"
+
+/** 行高固定，虚拟滚动因此无需逐行测量（文件名超长时省略） */
+const ROW_HEIGHT = 40
+const GRID_TEMPLATE = "2.5rem minmax(0,1fr) 9rem 6rem 7rem"
 
 function getIcon(item: PathItem) {
   switch (item.path_type) {
@@ -20,31 +24,86 @@ function getIcon(item: PathItem) {
   }
 }
 
-type SortKey = "name" | "mtime" | "size"
+interface RowProps {
+  item: PathItem
+  index: number
+  top: number
+  allowUpload: boolean
+  allowDelete: boolean
+  onOpen: (item: PathItem) => void
+  onMove: (item: PathItem) => void
+  onDelete: (item: PathItem) => void
+  onDownload: (item: PathItem) => void
+}
+
+const Row = memo(function Row({
+  item, index, top, allowUpload, allowDelete, onOpen, onMove, onDelete, onDownload,
+}: RowProps) {
+  const size = useMemo(() => itemSize(item), [item])
+  const mtime = itemMtime(item)
+
+  return (
+    <div
+      role="row"
+      data-dir-index={index}
+      className="absolute left-0 w-full grid items-center gap-2 px-2 border-b border-border/60
+                 text-sm cursor-pointer transition-colors hover:bg-muted/50"
+      style={{ top, height: ROW_HEIGHT, gridTemplateColumns: GRID_TEMPLATE }}
+      onClick={() => onOpen(item)}
+    >
+      <span role="cell" className="flex items-center">{getIcon(item)}</span>
+      <span role="cell" className="min-w-0">
+        <span className="block truncate font-medium text-primary hover:underline">{item.name}</span>
+      </span>
+      <span role="cell" className="text-muted-foreground tabular-nums">{mtime}</span>
+      <span role="cell" className="text-muted-foreground text-right tabular-nums">{size}</span>
+      <span role="cell" className="flex items-center gap-0.5 justify-end">
+        {allowUpload && (
+          <Button variant="ghost" size="icon" onClick={event => { event.stopPropagation(); onMove(item) }} title="Move / Rename">
+            <ArrowRightLeft data-icon />
+          </Button>
+        )}
+        {allowDelete && (
+          <Button variant="ghost" size="icon" onClick={event => { event.stopPropagation(); onDelete(item) }} title="Delete">
+            <Trash2 data-icon />
+          </Button>
+        )}
+        <Button variant="ghost" size="icon" onClick={event => { event.stopPropagation(); onDownload(item) }} title="Download">
+          <Download data-icon />
+        </Button>
+      </span>
+    </div>
+  )
+})
 
 export function DirTable() {
   const { state } = useAppState()
-  const actions = useFileActions()
-  const [deleteTarget, setDeleteTarget] = useState<PathItem | null>(null)
-  const [moveTarget, setMoveTarget] = useState<PathItem | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [sort, setSort] = useState<{ key: SortKey; order: "asc" | "desc" }>({ key: "name", order: "asc" })
+  const [sort, setSort] = useState<SortState>({ key: "name", order: "asc" })
+  const items = useSortedPaths(sort)
+  const { actions, allowUpload, allowDelete, onContextMenu, menu, dialogs, startMove, startDelete } =
+    useDirInteractions(items)
 
-  const sorted = useMemo(() => {
-    const paths = visiblePaths(state.currentData?.paths || [])
-    return [...paths].sort((a, b) => {
-      const aIsDir = a.path_type.endsWith("Dir") ? 1 : 0
-      const bIsDir = b.path_type.endsWith("Dir") ? 1 : 0
-      if (aIsDir !== bIsDir) return bIsDir - aIsDir
-      const cmp =
-        sort.key === "name" ? a.name.localeCompare(b.name)
-          : sort.key === "mtime" ? a.mtime - b.mtime
-            : a.size - b.size
-      return sort.order === "asc" ? cmp : -cmp
-    })
-  }, [state.currentData?.paths, sort])
+  const scrollRef = useScrollContainer()
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null)
+  const scrollMargin = useVirtualScrollMargin(scrollRef, listEl, state.currentPath)
 
-  if (!state.currentData || sorted.length === 0) return null
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 12,
+    scrollMargin,
+    getItemKey: index => items[index]?.name ?? index,
+  })
+
+  // 切换目录后回到顶部，避免沿用上一个目录的滚动位置
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }, [state.currentPath, scrollRef])
+
+  const open = actions.open
+  // 解构出稳定引用，避免 Parent 每次渲染都给 memo 行传入新函数
+  const download = actions.download
 
   const sortHeader = (label: string, key: SortKey) => (
     <Button
@@ -58,112 +117,52 @@ export function DirTable() {
     </Button>
   )
 
+  if (!state.currentData || items.length === 0) return null
+
   return (
-    <>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead className="w-8" />
-            <TableHead>{sortHeader("Name", "name")}</TableHead>
-            <TableHead className="w-36">{sortHeader("Last Modified", "mtime")}</TableHead>
-            <TableHead className="w-24 text-right">{sortHeader("Size", "size")}</TableHead>
-            <TableHead className="w-28 text-right">Actions</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {sorted.map(item => {
-            const isDir = item.path_type.endsWith("Dir")
+    <ContextMenu>
+      <div role="table" aria-rowcount={items.length + 1} aria-label="Files">
+        <div
+          role="row"
+          className="sticky top-0 z-10 -mx-4 px-4 grid items-center gap-2 h-10 border-b bg-background"
+          style={{ gridTemplateColumns: GRID_TEMPLATE }}
+        >
+          <span role="columnheader" />
+          <span role="columnheader" className="px-2">{sortHeader("Name", "name")}</span>
+          <span role="columnheader" className="px-2">{sortHeader("Last Modified", "mtime")}</span>
+          <span role="columnheader" className="px-2 text-right">{sortHeader("Size", "size")}</span>
+          <span role="columnheader" className="px-2 text-right text-muted-foreground font-medium">Actions</span>
+        </div>
+
+        <ContextMenuTrigger
+          ref={setListEl}
+          role="rowgroup"
+          onContextMenu={onContextMenu}
+          className="relative w-full"
+          style={{ height: virtualizer.getTotalSize() }}
+        >
+          {virtualizer.getVirtualItems().map(virtualRow => {
+            const item = items[virtualRow.index]
+            if (!item) return null
             return (
-              <ContextMenu key={item.name}>
-                <ContextMenuTrigger
-                  render={<TableRow className="cursor-pointer hover:bg-muted/50" />}
-                  onClick={() => actions.open(item)}
-                >
-                  <TableCell>{getIcon(item)}</TableCell>
-                  <TableCell className="font-medium">
-                    <span className="text-primary hover:underline">{item.name}</span>
-                  </TableCell>
-                  <TableCell className="text-sm text-muted-foreground tabular-nums">{formatMtime(item.mtime)}</TableCell>
-                  <TableCell className="text-sm text-muted-foreground text-right tabular-nums">
-                    {isDir ? formatDirSize(item.size) : formatFileSize(item.size).join(" ")}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-0.5 justify-end">
-                      {state.currentData?.allow_upload && (
-                        <Button variant="ghost" size="icon" onClick={event => { event.stopPropagation(); setMoveTarget(item) }} title="Move / Rename">
-                          <ArrowRightLeft data-icon />
-                        </Button>
-                      )}
-                      {state.currentData?.allow_delete && (
-                        <Button variant="ghost" size="icon" onClick={event => { event.stopPropagation(); setDeleteTarget(item) }} title="Delete">
-                          <Trash2 data-icon />
-                        </Button>
-                      )}
-                      <Button variant="ghost" size="icon" onClick={event => { event.stopPropagation(); actions.download(item) }} title="Download">
-                        <Download data-icon />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </ContextMenuTrigger>
-                <ContextMenuContent>
-                  <ContextMenuItem onClick={() => actions.copyLink(item)}>Copy Link</ContextMenuItem>
-                  <ContextMenuItem onClick={() => actions.download(item)}>
-                    <Download />
-                    Download
-                  </ContextMenuItem>
-                  {state.currentData?.allow_upload && (
-                    <ContextMenuItem onClick={() => setMoveTarget(item)}>
-                      <ArrowRightLeft />
-                      Move / Rename
-                    </ContextMenuItem>
-                  )}
-                  {state.currentData?.allow_delete && (
-                    <>
-                      <ContextMenuSeparator />
-                      <ContextMenuItem variant="destructive" onClick={() => setDeleteTarget(item)}>
-                        <Trash2 />
-                        Delete
-                      </ContextMenuItem>
-                    </>
-                  )}
-                </ContextMenuContent>
-              </ContextMenu>
+              <Row
+                key={virtualRow.key}
+                item={item}
+                index={virtualRow.index}
+                top={virtualRow.start - scrollMargin}
+                allowUpload={allowUpload}
+                allowDelete={allowDelete}
+                onOpen={open}
+                onMove={startMove}
+                onDelete={startDelete}
+                onDownload={download}
+              />
             )
           })}
-        </TableBody>
-      </Table>
-
-      <DeleteDialog
-        open={!!deleteTarget}
-        name={deleteTarget?.name ?? ""}
-        busy={busy}
-        onConfirm={async () => {
-          if (!deleteTarget) return
-          setBusy(true)
-          try {
-            await actions.remove(deleteTarget)
-            setDeleteTarget(null)
-          } catch (error) {
-            console.error("Delete failed:", error)
-          } finally {
-            setBusy(false)
-          }
-        }}
-        onCancel={() => setDeleteTarget(null)}
-      />
-
-      <MoveRenameDialog
-        key={moveTarget?.name ?? "closed"}
-        open={!!moveTarget}
-        item={moveTarget}
-        onConfirm={async (newPath, overwrite) => {
-          if (!moveTarget) return
-          const ok = await actions.move(moveTarget, newPath, overwrite)
-          if (!ok) throw new Error("Target already exists")
-          setMoveTarget(null)
-        }}
-        onCancel={() => setMoveTarget(null)}
-      />
-    </>
+        </ContextMenuTrigger>
+      </div>
+      {menu}
+      {dialogs}
+    </ContextMenu>
   )
 }

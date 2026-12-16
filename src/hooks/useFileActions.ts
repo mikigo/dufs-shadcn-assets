@@ -105,3 +105,6 @@ export function useFileActions() {
 
   return { refreshCurrent, remove, download, copyLink, move, open }
 }
+
+/** 目录视图的共享操作对象；依赖稳定，供 memo 行安全使用 */
+export type FileActions = ReturnType<typeof useFileActions>

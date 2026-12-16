@@ -26,7 +26,7 @@ export function TreeNodeComponent({ node, depth, loading, selected, onToggle, on
       aria-selected={selected}
       tabIndex={-1}
       className={cn(
-        "flex items-center gap-1.5 w-full py-1 text-[13px] rounded-md text-left",
+        "flex items-center gap-1.5 w-full h-7 text-[13px] rounded-md text-left",
         "transition-colors duration-100 leading-tight cursor-pointer group",
         "hover:bg-sidebar-accent",
         selected && "bg-sidebar-accent font-semibold",

@@ -425,7 +425,7 @@ function AppContent() {
           showPreview ? (
             <FilePreview />
           ) : (
-            <div className="p-4">
+            <div className="px-4 pt-0 pb-4">
               {!hasItems ? (
                 <Empty>
                   <EmptyHeader>
